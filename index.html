@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>School Results</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#14181f;--mute:#5c6573;--line:#dde1e7;--acc:#1f6feb;--acc-tx:#fff;--ok:#15803d;--bad:#d13438}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#181e26;--tx:#eef1f5;--mute:#9aa4b2;--line:#2b333e;--acc:#4c8dff;--acc-tx:#08101c;--ok:#4ade80;--bad:#ff6b6b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:16px}
+h1{font-size:1.3rem;margin:0 0 4px}h2{font-size:1.05rem;margin:0 0 10px}
+.sub{color:var(--mute);font-size:.9rem;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+button,select{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--tx);border-radius:8px;padding:9px 14px;cursor:pointer}
+button.p{background:var(--acc);color:var(--acc-tx);border-color:var(--acc);font-weight:600}
+button.on{border-color:var(--acc);color:var(--acc)}
+button.x{padding:3px 9px;color:var(--mute)}
+input{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.row input{flex:1;min-width:120px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{padding:5px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:.78rem;color:var(--mute)}
+td input{padding:6px;width:64px}
+.chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:99px;padding:3px 6px 3px 12px;margin:0 6px 6px 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin:12px 0}
+.stat{border:1px solid var(--line);border-radius:10px;padding:10px}.stat b{display:block;font-size:1.35rem}.stat span{color:var(--mute);font-size:.8rem}
+.msg{padding:10px 12px;border-radius:8px;margin-bottom:12px;border:1px solid var(--ok);color:var(--ok)}
+.msg.bad{border-color:var(--bad);color:var(--bad)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+</style>
+</head>
+<body>
+<div class="wrap" id="app">Loading…</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const sb = supabase.createClient('https://wwrwfwbxyoscnrkxezin.supabase.co', 'sb_publishable_1Zk-krZAGsH2F_Wd-xwDhA_Cmv8pEpV');
+const $ = s => document.querySelector(s), app = $('#app');
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const TN = ['1st Test', '2nd Test', 'Exam'];
+const ck = r => { if (r.error) throw r.error; return r.data; };
+const fmt = n => Math.round(n * 10) / 10;
+const toN = x => (x === '' || x == null) ? null : parseFloat(x);
+const grade = a => a >= 70 ? 'A' : a >= 60 ? 'B' : a >= 50 ? 'C' : a >= 45 ? 'D' : a >= 40 ? 'E' : 'F';
+const ord = n => { const v = n % 100, s = ['th','st','nd','rd']; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
+const mx = (id, d) => { const v = parseFloat($(id).value); return isNaN(v) ? d : v; };
+let S = { view: 'pupil', profile: null, schools: [], sid: null, classes: [], cls: null, subjects: [], pupils: [], scores: {}, msg: '', bad: false, res: null };
+const isAdmin = () => S.profile && S.profile.role !== 'teacher';
+
+async function loadProfile() {
+  const u = (await sb.auth.getUser()).data.user;
+  if (!u) { S.profile = null; return; }
+  S.profile = ck(await sb.from('profiles').select('*').eq('id', u.id).maybeSingle());
+  if (!S.profile) { await sb.auth.signOut(); throw { message: 'This account has no staff profile yet.' }; }
+  if (S.profile.role === 'super_admin') {
+    S.schools = ck(await sb.from('schools').select('*').order('name'));
+    S.sid = S.schools[0] ? S.schools[0].id : null;
+  } else S.sid = S.profile.school_id;
+  await loadClasses();
+}
+async function loadClasses() {
+  S.cls = null;
+  S.classes = S.sid ? ck(await sb.from('classes').select('*').eq('school_id', S.sid).order('name')) : [];
+}
+async function openClass(id) {
+  S.cls = S.classes.find(c => c.id === id);
+  S.subjects = ck(await sb.from('subjects').select('*').eq('class_id', id).order('name'));
+  S.pupils = ck(await sb.from('pupils').select('id,pupil_code,full_name').eq('class_id', id).order('full_name'));
+  S.scores = {};
+  if (S.subjects.length) ck(await sb.from('scores').select('*').in('subject_id', S.subjects.map(x => x.id)))
+    .forEach(x => { S.scores[x.pupil_id + '|' + x.subject_id] = [x.test1, x.test2, x.exam]; });
+}
+const sc = (p, s) => S.scores[p + '|' + s] || ['', '', ''];
+const subTot = (p, s) => sc(p, s).reduce((a, b) => a + (parseFloat(b) || 0), 0);
+const pTot = p => S.subjects.reduce((a, s) => a + subTot(p, s.id), 0);
+
+const act = {
+  async tab(b) { S.view = b.dataset.v; S.res = null; },
+  async login() {
+    ck(await sb.auth.signInWithPassword({ email: $('#em').value.trim(), password: $('#pw').value }));
+    await loadProfile();
+  },
+  async logout() { await sb.auth.signOut(); S.profile = null; S.cls = null; S.view = 'pupil'; },
+  async find() {
+    S.res = null;
+    S.res = ck(await sb.rpc('get_pupil_result', { p_school_code: $('#sc').value, p_pupil_code: $('#pc').value, p_pin: $('#pn').value }));
+  },
+  async addschool() {
+    const code = $('#nc').value.trim().toLowerCase().replace(/\s+/g, '');
+    ck(await sb.from('schools').insert({ name: $('#nn').value.trim(), code }));
+    S.schools = ck(await sb.from('schools').select('*').order('name'));
+    S.sid = S.schools.find(s => s.code === code).id;
+    await loadClasses(); S.msg = 'School added.';
+  },
+  async addclass() {
+    ck(await sb.from('classes').insert({ school_id: S.sid, name: $('#cn').value.trim(), session: $('#cs').value.trim(), term: $('#ct').value.trim(), max_test1: mx('#m0', 20), max_test2: mx('#m1', 20), max_exam: mx('#m2', 60) }));
+    await loadClasses();
+  },
+  async open(b) { await openClass(b.dataset.id); },
+  async back() { S.cls = null; },
+  async addsub() { ck(await sb.from('subjects').insert({ class_id: S.cls.id, name: $('#sn').value.trim() })); await openClass(S.cls.id); },
+  async rmsub(b) { if (confirm('Delete this subject and its scores?')) { ck(await sb.from('subjects').delete().eq('id', b.dataset.id)); await openClass(S.cls.id); } },
+  async addpupil() {
+    const code = $('#pcode').value.trim(), name = $('#pname').value.trim(), pin = $('#ppin').value;
+    if (!code || !name || pin.length < 4) throw { message: 'Enter an ID, a name and a PIN of 4+ characters.' };
+    const p = ck(await sb.from('pupils').insert({ school_id: S.sid, class_id: S.cls.id, pupil_code: code, full_name: name }).select('id').single());
+    ck(await sb.rpc('set_pupil_pin', { p_pupil_id: p.id, p_pin: pin }));
+    await openClass(S.cls.id); S.msg = 'Pupil added.';
+  },
+  async pin(b) { const v = prompt('New PIN (4+ characters)'); if (v) { ck(await sb.rpc('set_pupil_pin', { p_pupil_id: b.dataset.id, p_pin: v })); S.msg = 'PIN updated.'; } },
+  async rmpupil(b) { if (confirm('Delete this pupil and their scores?')) { ck(await sb.from('pupils').delete().eq('id', b.dataset.id)); await openClass(S.cls.id); } },
+  async save() {
+    const rows = [];
+    S.pupils.forEach(p => S.subjects.forEach(s => {
+      const v = sc(p.id, s.id);
+      if (v.some(x => x !== '' && x != null)) rows.push({ pupil_id: p.id, subject_id: s.id, test1: toN(v[0]), test2: toN(v[1]), exam: toN(v[2]) });
+    }));
+    if (rows.length) ck(await sb.from('scores').upsert(rows, { onConflict: 'pupil_id,subject_id' }));
+    S.msg = 'Scores saved.';
+  }
+};
+
+async function run(name, b) {
+  S.msg = ''; S.bad = false;
+  try { await act[name](b); } catch (e) { S.msg = e.message || String(e); S.bad = true; }
+  render();
+}
+
+function pupilHTML() {
+  let h = '<div class="card"><h2>View your result</h2><div class="row"><input id="sc" placeholder="School code"></div><div class="row"><input id="pc" placeholder="Pupil ID number"></div><div class="row"><input id="pn" type="password" placeholder="PIN"></div><button class="p" data-a="find">View result</button></div>';
+  const r = S.res;
+  if (r) {
+    h += '<div class="card"><h1>' + esc(r.name) + '</h1><p class="sub">' + esc(r.school) + ' · ' + esc(r.class) + ' · ' + esc(r.session || '') + ' ' + esc(r.term || '') + '</p><div class="scroll"><table><tr><th>Subject</th>' + TN.map((n, i) => '<th>' + n + ' (' + r.max[i] + ')</th>').join('') + '<th>Total</th></tr>';
+    r.subjects.forEach(s => { h += '<tr><td>' + esc(s.subject) + '</td><td>' + esc(s.test1 ?? '–') + '</td><td>' + esc(s.test2 ?? '–') + '</td><td>' + esc(s.exam ?? '–') + '</td><td><b>' + fmt(s.total) + '</b></td></tr>'; });
+    h += '</table></div><div class="stats"><div class="stat"><b>' + fmt(r.total) + '</b><span>Total</span></div><div class="stat"><b>' + r.average + '</b><span>Average</span></div><div class="stat"><b>' + ord(r.position) + ' / ' + r.class_size + '</b><span>Position</span></div><div class="stat"><b style="color:var(--ok)">' + grade(r.average) + '</b><span>Grade</span></div></div></div>';
+  }
+  return h;
+}
+
+function loginHTML() {
+  return '<div class="card"><h2>Staff login</h2><div class="row"><input id="em" type="email" placeholder="Email"></div><div class="row"><input id="pw" type="password" placeholder="Password"></div><button class="p" data-a="login">Log in</button></div>';
+}
+
+function staffHTML() {
+  const P = S.profile;
+  let h = '<div class="top"><div><b>' + esc(P.full_name || 'Staff') + '</b> <span class="sub">(' + esc(P.role.replace('_', ' ')) + ')</span></div><button data-a="logout">Log out</button></div>';
+  if (P.role === 'super_admin') {
+    h += '<div class="card"><h2>Schools</h2>' + (S.schools.length ? '<div class="row"><select id="sch">' + S.schools.map(s => '<option value="' + s.id + '"' + (s.id === S.sid ? ' selected' : '') + '>' + esc(s.name) + ' (' + esc(s.code) + ')</option>').join('') + '</select></div>' : '<p class="sub">No schools yet. Add one below.</p>') +
+      '<div class="row"><input id="nn" placeholder="School name"><input id="nc" placeholder="School code (no spaces)"><button data-a="addschool">Add school</button></div></div>';
+  }
+  if (!S.sid) return h;
+  if (!S.cls) {
+    h += '<div class="card"><h2>Classes</h2>' + (S.classes.length ? S.classes.map(c => '<button data-a="open" data-id="' + c.id + '" style="margin:0 8px 8px 0">' + esc(c.name) + ' ' + esc(c.term || '') + '</button>').join('') : '<p class="sub">No classes yet.</p>');
+    if (isAdmin()) h += '<h2 style="margin-top:12px">Add class</h2><div class="row"><input id="cn" placeholder="Class name e.g. JSS 1A"><input id="cs" placeholder="Session e.g. 2026/2027"><input id="ct" placeholder="Term e.g. First Term"></div><div class="row"><input id="m0" type="number" placeholder="Max 1st test (20)"><input id="m1" type="number" placeholder="Max 2nd test (20)"><input id="m2" type="number" placeholder="Max exam (60)"></div><button class="p" data-a="addclass">Add class</button>';
+    return h + '</div>';
+  }
+  const c = S.cls;
+  h += '<div class="top"><button data-a="back">‹ Classes</button><b>' + esc(c.name) + ' · ' + esc(c.session || '') + ' ' + esc(c.term || '') + '</b></div>';
+  if (isAdmin()) {
+    h += '<div class="card"><h2>Subjects</h2>' + S.subjects.map(s => '<span class="chip">' + esc(s.name) + '<button class="x" data-a="rmsub" data-id="' + s.id + '">×</button></span>').join('') + '<div class="row"><input id="sn" placeholder="Add subject"><button data-a="addsub">Add</button></div></div>';
+    h += '<div class="card"><h2>Add pupil</h2><div class="row"><input id="pcode" placeholder="ID number"><input id="pname" placeholder="Full name"><input id="ppin" placeholder="PIN (4+)"><button data-a="addpupil">Add</button></div></div>';
+  }
+  h += '<div class="card"><div class="top"><h2 style="margin:0">Scores</h2><button class="p" data-a="save">Save scores</button></div><div class="scroll"><table><tr><th rowspan="2">Pupil</th>';
+  S.subjects.forEach(s => { h += '<th colspan="4">' + esc(s.name) + '</th>'; });
+  h += '<th rowspan="2">Total</th><th rowspan="2">Pos</th>' + (isAdmin() ? '<th rowspan="2"></th>' : '') + '</tr><tr>';
+  S.subjects.forEach(() => { h += '<th>T1 /' + c.max_test1 + '</th><th>T2 /' + c.max_test2 + '</th><th>Exam /' + c.max_exam + '</th><th>Tot</th>'; });
+  h += '</tr>';
+  const mxs = [c.max_test1, c.max_test2, c.max_exam];
+  S.pupils.forEach(p => {
+    h += '<tr data-p="' + p.id + '"><td><b>' + esc(p.full_name) + '</b><br><span class="sub">' + esc(p.pupil_code) + '</span></td>';
+    S.subjects.forEach(s => {
+      const v = sc(p.id, s.id);
+      for (let t = 0; t < 3; t++) h += '<td><input type="number" min="0" max="' + mxs[t] + '" inputmode="decimal" data-p="' + p.id + '" data-s="' + s.id + '" data-t="' + t + '" value="' + esc(v[t] ?? '') + '"></td>';
+      h += '<td class="st" data-s="' + s.id + '"></td>';
+    });
+    h += '<td class="tot"></td><td class="pos"></td>' + (isAdmin() ? '<td><button class="x" data-a="pin" data-id="' + p.id + '">PIN</button><button class="x" data-a="rmpupil" data-id="' + p.id + '">×</button></td>' : '') + '</tr>';
+  });
+  return h + '</table></div>' + (S.pupils.length ? '' : '<p class="sub">No pupils in this class yet.</p>') + '</div>';
+}
+
+function compute() {
+  const tots = S.pupils.map(p => pTot(p.id));
+  app.querySelectorAll('tr[data-p]').forEach(tr => {
+    const id = tr.dataset.p, t = pTot(id);
+    tr.querySelectorAll('.st').forEach(td => { td.textContent = fmt(subTot(id, td.dataset.s)); });
+    tr.querySelector('.tot').textContent = fmt(t);
+    tr.querySelector('.pos').textContent = ord(1 + tots.filter(x => x > t).length);
+  });
+}
+
+function render() {
+  let h = '<h1>School Results</h1>';
+  if (S.msg) h += '<div class="msg' + (S.bad ? ' bad' : '') + '">' + esc(S.msg) + '</div>';
+  if (S.profile) h += staffHTML();
+  else h += '<div class="row"><button data-a="tab" data-v="pupil" class="' + (S.view === 'pupil' ? 'on' : '') + '">Pupil</button><button data-a="tab" data-v="staff" class="' + (S.view === 'staff' ? 'on' : '') + '">Staff</button></div>' + (S.view === 'staff' ? loginHTML() : pupilHTML());
+  app.innerHTML = h;
+  if (S.cls) compute();
+}
+
+app.addEventListener('click', e => { const b = e.target.closest('button[data-a]'); if (b) run(b.dataset.a, b); });
+app.addEventListener('change', async e => { if (e.target.id === 'sch') { S.sid = e.target.value; S.msg = ''; try { await loadClasses(); } catch (x) { S.msg = x.message; S.bad = true; } render(); } });
+app.addEventListener('input', e => {
+  const t = e.target; if (!t.dataset.p) return;
+  const k = t.dataset.p + '|' + t.dataset.s;
+  S.scores[k] = (S.scores[k] || ['', '', '']).slice(); S.scores[k][+t.dataset.t] = t.value;
+  compute();
+});
+app.addEventListener('keydown', e => { if (e.key === 'Enter') { if (e.target.id === 'pn') run('find'); if (e.target.id === 'pw') run('login'); } });
+
+(async () => { try { await loadProfile(); if (S.profile) S.view = 'staff'; } catch (e) { S.msg = e.message; S.bad = true; } render(); })();
+</script>
+</body>
+</html>
