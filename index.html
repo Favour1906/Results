@@ -17,7 +17,7 @@ button,select{font:inherit;border:1px solid var(--line);background:var(--card);c
 button.p{background:var(--acc);color:var(--acc-tx);border-color:var(--acc);font-weight:600}
 button.on{border-color:var(--acc);color:var(--acc)}
 button.x{padding:3px 9px;color:var(--mute)}
-input{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%}
+input,textarea{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
 .row input{flex:1;min-width:120px}
 .scroll{overflow-x:auto}
@@ -55,10 +55,9 @@ async function loadProfile() {
   if (!u) { S.profile = null; return; }
   S.profile = ck(await sb.from('profiles').select('*').eq('id', u.id).maybeSingle());
   if (!S.profile) { await sb.auth.signOut(); throw { message: 'This account has no staff profile yet.' }; }
-  if (S.profile.role === 'super_admin') {
-    S.schools = ck(await sb.from('schools').select('*').order('name'));
-    S.sid = S.schools[0] ? S.schools[0].id : null;
-  } else S.sid = S.profile.school_id;
+  S.schools = ck(await sb.from('schools').select('*').order('name'));
+  if (S.profile.role === 'super_admin') S.sid = S.schools[0] ? S.schools[0].id : null;
+  else S.sid = S.profile.school_id;
   await loadClasses();
 }
 async function loadClasses() {
@@ -99,18 +98,43 @@ const act = {
     ck(await sb.from('classes').insert({ school_id: S.sid, name: $('#cn').value.trim(), session: $('#cs').value.trim(), term: $('#ct').value.trim(), max_test1: mx('#m0', 20), max_test2: mx('#m1', 20), max_exam: mx('#m2', 60) }));
     await loadClasses();
   },
-  async open(b) { await openClass(b.dataset.id); },
-  async back() { S.cls = null; },
-  async addsub() { ck(await sb.from('subjects').insert({ class_id: S.cls.id, name: $('#sn').value.trim() })); await openClass(S.cls.id); },
+  async open(b) { S.batch = null; await openClass(b.dataset.id); },
+  async back() { S.cls = null; S.batch = null; },
+  async addsub() {
+    const names = $('#sn').value.split(/[,\n]/).map(x => x.trim()).filter(Boolean);
+    if (!names.length) throw { message: 'Type at least one subject.' };
+    ck(await sb.from('subjects').insert(names.map(name => ({ class_id: S.cls.id, name }))));
+    await openClass(S.cls.id);
+  },
   async rmsub(b) { if (confirm('Delete this subject and its scores?')) { ck(await sb.from('subjects').delete().eq('id', b.dataset.id)); await openClass(S.cls.id); } },
   async addpupil() {
-    const code = $('#pcode').value.trim(), name = $('#pname').value.trim(), pin = $('#ppin').value;
-    if (!code || !name || pin.length < 4) throw { message: 'Enter an ID, a name and a PIN of 4+ characters.' };
-    const p = ck(await sb.from('pupils').insert({ school_id: S.sid, class_id: S.cls.id, pupil_code: code, full_name: name }).select('id').single());
-    ck(await sb.rpc('set_pupil_pin', { p_pupil_id: p.id, p_pin: pin }));
-    await openClass(S.cls.id); S.msg = 'Pupil added.';
+    const names = $('#pnames').value.split('\n').map(x => x.trim()).filter(Boolean);
+    if (!names.length) throw { message: 'Type or paste at least one name.' };
+    let data;
+    for (let i = 0; i < 4; i++) {
+      const rows = names.map(n => ({ school_id: S.sid, class_id: S.cls.id, pupil_code: String(10000 + Math.floor(Math.random() * 90000)), full_name: n }));
+      const r = await sb.from('pupils').insert(rows).select('id,pupil_code,full_name');
+      if (!r.error) { data = r.data; break; }
+      if (i === 3 || r.error.code !== '23505') throw r.error;
+    }
+    S.batch = [];
+    for (const p of data) {
+      const pin = String(1000 + Math.floor(Math.random() * 9000));
+      ck(await sb.rpc('set_pupil_pin', { p_pupil_id: p.id, p_pin: pin }));
+      S.batch.push({ name: p.full_name, id: p.pupil_code, pin });
+    }
+    await openClass(S.cls.id); S.msg = names.length + ' pupil(s) added. Save the login list below.';
   },
-  async pin(b) { const v = prompt('New PIN (4+ characters)'); if (v) { ck(await sb.rpc('set_pupil_pin', { p_pupil_id: b.dataset.id, p_pin: v })); S.msg = 'PIN updated.'; } },
+  async pin(b) {
+    const pin = String(1000 + Math.floor(Math.random() * 9000));
+    ck(await sb.rpc('set_pupil_pin', { p_pupil_id: b.dataset.id, p_pin: pin }));
+    const p = S.pupils.find(x => x.id === b.dataset.id);
+    S.batch = [{ name: p.full_name, id: p.pupil_code, pin }]; S.msg = 'New PIN created. Save it in the list below.';
+  },
+  async copylist() {
+    const t = S.batch.map(b => b.name + ' | ID: ' + b.id + ' | PIN: ' + b.pin).join('\n');
+    try { await navigator.clipboard.writeText(t); S.msg = 'Login list copied.'; } catch (e) { S.msg = 'Could not copy. Take a screenshot instead.'; S.bad = true; }
+  },
   async rmpupil(b) { if (confirm('Delete this pupil and their scores?')) { ck(await sb.from('pupils').delete().eq('id', b.dataset.id)); await openClass(S.cls.id); } },
   async save() {
     const rows = [];
@@ -159,13 +183,14 @@ function staffHTML() {
   }
   const c = S.cls;
   h += '<div class="top"><button data-a="back">‹ Classes</button><b>' + esc(c.name) + ' · ' + esc(c.session || '') + ' ' + esc(c.term || '') + '</b></div>';
-  if (isAdmin()) {
-    h += '<div class="card"><h2>Subjects</h2>' + S.subjects.map(s => '<span class="chip">' + esc(s.name) + '<button class="x" data-a="rmsub" data-id="' + s.id + '">×</button></span>').join('') + '<div class="row"><input id="sn" placeholder="Add subject"><button data-a="addsub">Add</button></div></div>';
-    h += '<div class="card"><h2>Add pupil</h2><div class="row"><input id="pcode" placeholder="ID number"><input id="pname" placeholder="Full name"><input id="ppin" placeholder="PIN (4+)"><button data-a="addpupil">Add</button></div></div>';
+  if (S.profile) {
+    h += '<div class="card"><h2>Subjects</h2>' + S.subjects.map(s => '<span class="chip">' + esc(s.name) + '<button class="x" data-a="rmsub" data-id="' + s.id + '">×</button></span>').join('') + '<div class="row"><input id="sn" placeholder="Subjects, separated by commas"><button data-a="addsub">Add</button></div></div>';
+    h += '<div class="card"><h2>Add pupils</h2><p class="sub">One name per line. IDs and PINs are created for you.</p><textarea id="pnames" rows="4" placeholder="Ada Obi&#10;Tunde Bello&#10;Grace Peter"></textarea><button class="p" data-a="addpupil" style="margin-top:8px">Add pupils</button></div>';
+    if (S.batch && S.batch.length) { const sch = S.schools.find(x => x.id === S.sid); h += '<div class="card"><h2>Pupil logins</h2><p class="sub">School code: <b>' + esc(sch ? sch.code : '') + '</b>. PINs show only now, so copy this list or take a screenshot.</p><div class="scroll"><table><tr><th>Name</th><th>ID</th><th>PIN</th></tr>' + S.batch.map(b => '<tr><td>' + esc(b.name) + '</td><td>' + esc(b.id) + '</td><td><b>' + esc(b.pin) + '</b></td></tr>').join('') + '</table></div><button class="p" data-a="copylist" style="margin-top:10px">Copy list</button></div>'; }
   }
   h += '<div class="card"><div class="top"><h2 style="margin:0">Scores</h2><button class="p" data-a="save">Save scores</button></div><div class="scroll"><table><tr><th rowspan="2">Pupil</th>';
   S.subjects.forEach(s => { h += '<th colspan="4">' + esc(s.name) + '</th>'; });
-  h += '<th rowspan="2">Total</th><th rowspan="2">Pos</th>' + (isAdmin() ? '<th rowspan="2"></th>' : '') + '</tr><tr>';
+  h += '<th rowspan="2">Total</th><th rowspan="2">Pos</th>' + (S.profile ? '<th rowspan="2"></th>' : '') + '</tr><tr>';
   S.subjects.forEach(() => { h += '<th>T1 /' + c.max_test1 + '</th><th>T2 /' + c.max_test2 + '</th><th>Exam /' + c.max_exam + '</th><th>Tot</th>'; });
   h += '</tr>';
   const mxs = [c.max_test1, c.max_test2, c.max_exam];
@@ -176,7 +201,7 @@ function staffHTML() {
       for (let t = 0; t < 3; t++) h += '<td><input type="number" min="0" max="' + mxs[t] + '" inputmode="decimal" data-p="' + p.id + '" data-s="' + s.id + '" data-t="' + t + '" value="' + esc(v[t] ?? '') + '"></td>';
       h += '<td class="st" data-s="' + s.id + '"></td>';
     });
-    h += '<td class="tot"></td><td class="pos"></td>' + (isAdmin() ? '<td><button class="x" data-a="pin" data-id="' + p.id + '">PIN</button><button class="x" data-a="rmpupil" data-id="' + p.id + '">×</button></td>' : '') + '</tr>';
+    h += '<td class="tot"></td><td class="pos"></td>' + (S.profile ? '<td><button class="x" data-a="pin" data-id="' + p.id + '">PIN</button><button class="x" data-a="rmpupil" data-id="' + p.id + '">×</button></td>' : '') + '</tr>';
   });
   return h + '</table></div>' + (S.pupils.length ? '' : '<p class="sub">No pupils in this class yet.</p>') + '</div>';
 }
