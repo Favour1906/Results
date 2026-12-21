@@ -107,7 +107,7 @@ const act = {
   async printall(b) {
     const sch = S.schools.find(x => x.id === S.sid) || {}, c = S.cls, n = S.subjects.length;
     const tots = S.pupils.map(p => pTot(p.id));
-    const list = S.pupils.map((p, i) => ({ school: sch.name || '', name: p.full_name, pupil_code: p.pupil_code, class: c.name, session: c.session, term: c.term,
+    const list = S.pupils.map((p, i) => ({ school: sch.name || '', logo: sch.logo, name: p.full_name, pupil_code: p.pupil_code, class: c.name, session: c.session, term: c.term,
       max: [c.max_test1, c.max_test2, c.max_exam],
       subjects: S.subjects.map(s => { const v = sc(p.id, s.id); return { subject: s.name, test1: toN(v[0]), test2: toN(v[1]), exam: toN(v[2]), total: subTot(p.id, s.id) }; }),
       total: tots[i], average: n ? Math.round(tots[i] / n * 10) / 10 : 0, position: 1 + tots.filter(x => x > tots[i]).length, class_size: S.pupils.length, remark: p.remark, id: p.id }));
@@ -116,6 +116,21 @@ const act = {
   },
   async closeprint() { S.print = null; },
   async doprint() { window.print(); },
+  async toggleactive() {
+    const c = S.schools.find(x => x.id === S.sid), now = !c.active;
+    if (!confirm((now ? 'Activate ' : 'Suspend ') + c.name + '?')) return;
+    ck(await sb.rpc('set_school_active', { p_school: c.id, p_active: now }));
+    S.schools = ck(await sb.from('schools').select('*').order('name'));
+    S.msg = c.name + (now ? ' is now active.' : ' has been suspended.');
+  },
+  async suggest() {
+    const n = S.subjects.length; let k = 0;
+    S.pupils.forEach(p => {
+      if (p.remark || !n || !S.subjects.some(s => sc(p.id, s.id).some(x => x !== '' && x != null))) return;
+      p.remark = REMARK[grade(pTot(p.id) / n)]; S.rdirty.add(p.id); k++;
+    });
+    S.msg = k ? 'Suggestions added to ' + k + ' empty remark(s). Edit if needed, then tap Save scores.' : 'Nothing to suggest. Enter scores first, or clear a remark to replace it.';
+  },
   async find() {
     S.res = null;
     S.res = ck(await sb.rpc('get_pupil_result', { p_school_code: $('#sc').value, p_pupil_code: $('#pc').value, p_pin: $('#pn').value }));
@@ -187,10 +202,27 @@ async function run(name, b) {
   render();
 }
 
+const REMARK = { A: 'Excellent result. Keep it up.', B: 'Very good performance. Aim even higher.', C: 'Good effort. More work will improve results.', D: 'Fair performance. Needs to work harder.', E: 'Weak result. Needs serious improvement.', F: 'Poor result. Must put in much more effort.' };
+function statusRow() {
+  const c = S.schools.find(x => x.id === S.sid); if (!c) return '';
+  return '<div class="row"><span>Status: <b style="color:' + (c.active ? 'var(--ok)' : 'var(--bad)') + '">' + (c.active ? 'Active' : 'Suspended') + '</b></span><button data-a="toggleactive">' + (c.active ? 'Suspend school' : 'Activate school') + '</button></div>';
+}
+function logoHTML() {
+  const c = S.schools.find(x => x.id === S.sid) || {};
+  return '<div class="card"><h2>School logo</h2>' + (c.logo ? '<img src="' + esc(c.logo) + '" alt="" style="height:70px;display:block;margin-bottom:10px">' : '<p class="sub">No logo yet. It appears on report cards.</p>') + '<input type="file" id="lg" accept="image/*"></div>';
+}
+async function setLogo(file) {
+  const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(file); });
+  const k = Math.min(1, 220 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+  ck(await sb.from('schools').update({ logo: c.toDataURL('image/jpeg', 0.85) }).eq('id', S.sid));
+  S.schools = ck(await sb.from('schools').select('*').order('name'));
+}
 const REM = { A: 'Excellent', B: 'Very good', C: 'Good', D: 'Fair', E: 'Pass', F: 'Needs improvement' };
 function reportHTML(r) {
   const mt = r.max[0] + r.max[1] + r.max[2];
-  let h = '<div class="card page"><div style="text-align:center"><h1>' + esc(r.school) + '</h1><p class="sub">Terminal report · ' + esc(r.session || '') + ' ' + esc(r.term || '') + '</p></div><p><b style="font-size:1.15rem">' + esc(r.name) + '</b><br><span class="sub">ID: ' + esc(r.pupil_code) + ' · Class: ' + esc(r.class) + '</span></p><div class="scroll"><table><tr><th>Subject</th>' + TN.map((n, i) => '<th>' + n + ' (' + r.max[i] + ')</th>').join('') + '<th>Total</th><th>Grade</th><th>Remark</th></tr>';
+  let h = '<div class="card page"><div style="text-align:center">' + (r.logo ? '<img src="' + esc(r.logo) + '" alt="" style="height:70px;margin-bottom:6px">' : '') + '<h1>' + esc(r.school) + '</h1><p class="sub">Terminal report · ' + esc(r.session || '') + ' ' + esc(r.term || '') + '</p></div><p><b style="font-size:1.15rem">' + esc(r.name) + '</b><br><span class="sub">ID: ' + esc(r.pupil_code) + ' · Class: ' + esc(r.class) + '</span></p><div class="scroll"><table><tr><th>Subject</th>' + TN.map((n, i) => '<th>' + n + ' (' + r.max[i] + ')</th>').join('') + '<th>Total</th><th>Grade</th><th>Remark</th></tr>';
   r.subjects.forEach(s => {
     const none = s.test1 == null && s.test2 == null && s.exam == null, g = none || !mt ? '–' : grade(s.total / mt * 100);
     h += '<tr><td>' + esc(s.subject) + '</td><td>' + esc(s.test1 ?? '–') + '</td><td>' + esc(s.test2 ?? '–') + '</td><td>' + esc(s.exam ?? '–') + '</td><td><b>' + fmt(s.total) + '</b></td><td><b>' + g + '</b></td><td>' + (REM[g] || '') + '</td></tr>';
@@ -225,14 +257,16 @@ function staffHTML() {
   const P = S.profile;
   let h = '<div class="top"><div><b>' + esc(P.full_name || 'Staff') + '</b> <span class="sub">(' + esc(P.role.replace('_', ' ')) + ')</span></div><button data-a="logout">Log out</button></div>';
   if (P.role === 'super_admin') {
-    h += '<div class="card"><h2>Schools</h2>' + (S.schools.length ? '<div class="row"><select id="sch">' + S.schools.map(s => '<option value="' + s.id + '"' + (s.id === S.sid ? ' selected' : '') + '>' + esc(s.name) + ' (' + esc(s.code) + ')</option>').join('') + '</select></div>' : '<p class="sub">No schools yet. Add one below.</p>') +
+    h += '<div class="card"><h2>Schools</h2>' + (S.schools.length ? '<div class="row"><select id="sch">' + S.schools.map(s => '<option value="' + s.id + '"' + (s.id === S.sid ? ' selected' : '') + '>' + esc(s.name) + ' (' + esc(s.code) + ')</option>').join('') + '</select></div>' + statusRow() : '<p class="sub">No schools yet. Add one below.</p>') +
       '<div class="row"><input id="nn" placeholder="School name"><input id="nc" placeholder="School code (no spaces)"><button data-a="addschool">Add school</button></div></div>';
   }
+  const my = S.schools.find(x => x.id === S.sid);
+  if (my && !my.active && P.role !== 'super_admin') return h + '<div class="card"><h2>Subscription inactive</h2><p>This school’s access is switched off. Please contact support to renew.</p></div>';
   if (!S.sid) return h;
   if (!S.cls) {
     h += '<div class="card"><h2>Classes</h2>' + (S.classes.length ? S.classes.map(c => '<button data-a="open" data-id="' + c.id + '" style="margin:0 8px 8px 0">' + esc(c.name) + ' ' + esc(c.term || '') + '</button>').join('') : '<p class="sub">No classes yet.</p>');
     if (isAdmin()) h += '<h2 style="margin-top:12px">Add class</h2><div class="row"><input id="cn" placeholder="Class name e.g. JSS 1A"><input id="cs" placeholder="Session e.g. 2026/2027"><input id="ct" placeholder="Term e.g. First Term"></div><div class="row"><input id="m0" type="number" placeholder="Max 1st test (20)"><input id="m1" type="number" placeholder="Max 2nd test (20)"><input id="m2" type="number" placeholder="Max exam (60)"></div><button class="p" data-a="addclass">Add class</button>';
-    h += '</div>'; if (isAdmin()) h += teamHTML();
+    h += '</div>'; if (isAdmin()) h += logoHTML() + teamHTML();
     return h;
   }
   const c = S.cls;
@@ -242,7 +276,7 @@ function staffHTML() {
     h += '<div class="card"><h2>Add pupils</h2><p class="sub">One name per line. IDs and PINs are created for you.</p><textarea id="pnames" rows="4" placeholder="Ada Obi&#10;Tunde Bello&#10;Grace Peter"></textarea><button class="p" data-a="addpupil" style="margin-top:8px">Add pupils</button></div>';
     if (S.batch && S.batch.length) { const sch = S.schools.find(x => x.id === S.sid); h += '<div class="card"><h2>Pupil logins</h2><p class="sub">School code: <b>' + esc(sch ? sch.code : '') + '</b>. PINs show only now, so copy this list or take a screenshot.</p><div class="scroll"><table><tr><th>Name</th><th>ID</th><th>PIN</th></tr>' + S.batch.map(b => '<tr><td>' + esc(b.name) + '</td><td>' + esc(b.id) + '</td><td><b>' + esc(b.pin) + '</b></td></tr>').join('') + '</table></div><button class="p" data-a="copylist" style="margin-top:10px">Copy list</button></div>'; }
   }
-  h += '<div class="card"><div class="top"><h2 style="margin:0">Scores</h2><span><button data-a="printall">Report cards</button> <button class="p" data-a="save">Save scores</button></span></div><div class="scroll"><table><tr><th rowspan="2">Pupil</th>';
+  h += '<div class="card"><div class="top"><h2 style="margin:0">Scores</h2><span><button data-a="suggest">Suggest remarks</button> <button data-a="printall">Report cards</button> <button class="p" data-a="save">Save scores</button></span></div><div class="scroll"><table><tr><th rowspan="2">Pupil</th>';
   S.subjects.forEach(s => { h += '<th colspan="5">' + esc(s.name) + '</th>'; });
   h += '<th rowspan="2">Total</th><th rowspan="2">Pos</th><th rowspan="2">Teacher’s remark</th>' + (S.profile ? '<th rowspan="2"></th>' : '') + '</tr><tr>';
   S.subjects.forEach(() => { h += '<th>T1 /' + c.max_test1 + '</th><th>T2 /' + c.max_test2 + '</th><th>Exam /' + c.max_exam + '</th><th>Tot</th><th>Gr</th>'; });
@@ -283,7 +317,9 @@ function render() {
 }
 
 app.addEventListener('click', e => { const b = e.target.closest('button[data-a]'); if (b) run(b.dataset.a, b); });
-app.addEventListener('change', async e => { if (e.target.id === 'sch') { S.sid = e.target.value; S.msg = ''; try { await loadClasses(); } catch (x) { S.msg = x.message; S.bad = true; } render(); } });
+app.addEventListener('change', async e => {
+  if (e.target.id === 'lg' && e.target.files[0]) { S.bad = false; try { await setLogo(e.target.files[0]); S.msg = 'Logo saved.'; } catch (x) { S.msg = x.message || 'Could not save the logo.'; S.bad = true; } render(); return; }
+  if (e.target.id === 'sch') { S.sid = e.target.value; S.msg = ''; try { await loadClasses(); } catch (x) { S.msg = x.message; S.bad = true; } render(); } });
 app.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.r) { const p = S.pupils.find(x => x.id === t.dataset.r); p.remark = t.value; S.rdirty.add(p.id); return; }
